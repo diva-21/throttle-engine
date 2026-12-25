@@ -50,6 +50,7 @@ func (b *TokenBucket) refill(now time.Time) {
 
 	// tokens already full
 	if b.tokens >= b.config.Capacity {
+		b.tokens = b.config.Capacity
 		b.lastRefill = now
 		b.refillRemainder = 0
 		return
