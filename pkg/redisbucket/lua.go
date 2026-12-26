@@ -3,9 +3,9 @@ package redisbucket
 import (
 	"context"
 	"fmt"
-	"log"
-	"os"
+
 	"strconv"
+	_ "embed"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -50,22 +50,23 @@ func parseLuaResult(raw interface{}) (*LuaResult, error) {
 	}, nil
 }
 
-func NewLuaScript() (*LuaScript, error) {
-	src, err := os.ReadFile("scripts/token_bucket.lua")
-	if err != nil {
-		log.Fatalf("failed to find token bucket's lua script")
-		return nil, err
-	}
+//go:embed scripts/token_bucket.lua
+var luaSource string
 
-	return &LuaScript{
-		script: redis.NewScript(string(src)),
-	}, nil
+func NewLuaScript() (*LuaScript, error) {
+    if luaSource == "" {
+        return nil, fmt.Errorf("token bucket Lua script is empty")
+    }
+
+    return &LuaScript{
+        script: redis.NewScript(luaSource),
+    }, nil
 }
 
 func (l *LuaScript) Run(
 	ctx context.Context,
 	redisClient *redis.Client,
-	indentifierKey string,
+	identifierKey  string,
 	capacity,
 	refillTokens,
 	refillIntervalUs, // in microseconds
@@ -73,7 +74,7 @@ func (l *LuaScript) Run(
 	result, err := l.script.Run(
 		ctx,
 		redisClient,
-		[]string{indentifierKey},
+		[]string{identifierKey },
 		capacity,
 		refillTokens,
 		refillIntervalUs,
