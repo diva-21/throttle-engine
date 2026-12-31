@@ -127,7 +127,7 @@ func (e *Engine) Allow(
 ) (*redisbucket.LuaResult, error) {
 
 	// generate the bucket key.
-	bucketKey, err := generateBucketKey(identity, api)
+	bucketKey, err := BucketKey(identity, api)
 	if err != nil {
 		return nil, fmt.Errorf("engine: failed to generate bucket key: %w", err)
 	}

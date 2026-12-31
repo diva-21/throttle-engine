@@ -14,7 +14,9 @@ const (
 
 // key = IDENTITY + API IDENTIFIER =   Identity + HTTP Method + Normalized Route
 // user:101 + GET + /api/users/:id => hash
-func generateBucketKey(identity string, api APIIdentifier) (string, error) {
+//
+
+func generateHash(identity string, api APIIdentifier) (string, error) {
 
 	// not modifying identity; choice is left for the end usage
 	if identity == "" || strings.TrimSpace(identity) == "" {
@@ -41,5 +43,25 @@ func generateBucketKey(identity string, api APIIdentifier) (string, error) {
 
 	hash := sha256.Sum256([]byte(raw))
 
-	return fmt.Sprintf("%s:%s:%x", redisKeyPrefix, redisKeyVersion, hash), nil
+	return fmt.Sprintf("%x", hash), nil
+}
+
+func BucketKey(identity string, api APIIdentifier) (string, error) {
+
+	hash, err := generateHash(identity, api)
+	if err != nil {
+		return "", err
+	}
+
+	// Token bucket state :=	ratelimiter:v1:<hash>
+	return fmt.Sprintf("%s:%s:%s", redisKeyPrefix, redisKeyVersion, hash), nil
+}
+
+func PolicyKey(identity string, api APIIdentifier) (string, error) {
+	hash, err := generateHash(identity, api)
+	if err != nil {
+		return "", err
+	}
+
+	return fmt.Sprintf("%s:policy:%s:%s", redisKeyPrefix, redisKeyVersion, hash), nil
 }
