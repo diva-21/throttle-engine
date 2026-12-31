@@ -2,6 +2,7 @@ package policy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/diva-21/throttle-engine/pkg/ratelimter/tokenbucket"
+	"github.com/diva-21/throttle-engine/pkg/redisbucket"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/joho/godotenv"
 )
 
@@ -108,19 +111,286 @@ func createTestPolicy(
 		)
 		defer cancel()
 
-		_, err := store.Pool().Exec(
+		pool := store.Pool()
+
+		_, err := pool.Exec(
 			ctx,
-			"DELETE FROM rate_limit_policies WHERE id = $1",
+			`DELETE FROM outbox_events WHERE policy_id = $1`,
 			p.ID,
 		)
 		if err != nil {
-			t.Errorf("cleanup policy %d: %v", p.ID, err)
+			t.Errorf("cleanup outbox events: %v", err)
+			return
+		}
+
+		_, err = pool.Exec(
+			ctx,
+			`DELETE FROM rate_limit_policies WHERE id = $1`,
+			p.ID,
+		)
+		if err != nil {
+			t.Errorf("cleanup policy: %v", err)
 		}
 	})
 
 	return p
 }
 
+// this checks that the expected event exists and verifies its payload
+func assertOutboxEvent(
+	t *testing.T,
+	store *PGStore,
+	policyID int64,
+	expectedType string,
+	expectedVersion int64,
+	expectedActive bool,
+) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	var (
+		eventType string
+		version   int64
+		payload   []byte
+	)
+
+	err := store.Pool().QueryRow(
+		ctx,
+		`
+        SELECT event_type, policy_version, payload
+        FROM outbox_events
+        WHERE policy_id = $1
+          AND event_type = $2
+          AND policy_version = $3
+        `,
+		policyID,
+		expectedType,
+		expectedVersion,
+	).Scan(&eventType, &version, &payload)
+
+	if err != nil {
+		t.Fatalf("query outbox event: %v", err)
+	}
+
+	if eventType != expectedType {
+		t.Errorf("expected event type %q, got %q", expectedType, eventType)
+	}
+
+	if version != expectedVersion {
+		t.Errorf("expected event version %d, got %d", expectedVersion, version)
+	}
+
+	var runtimePolicy redisbucket.RuntimePolicy
+	if err := json.Unmarshal(payload, &runtimePolicy); err != nil {
+		t.Fatalf("unmarshal outbox payload: %v", err)
+	}
+
+	if runtimePolicy.Version != expectedVersion {
+		t.Errorf(
+			"expected payload version %d, got %d",
+			expectedVersion,
+			runtimePolicy.Version,
+		)
+	}
+
+	if runtimePolicy.Active != expectedActive {
+		t.Errorf(
+			"expected payload Active=%t, got %t",
+			expectedActive,
+			runtimePolicy.Active,
+		)
+	}
+}
+
+func TestRepository_CreateWritesOutboxEvent(t *testing.T) {
+	store, repo := setupTestRepository(t)
+
+	created := createTestPolicy(t, store, repo)
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	var count int
+	err := store.Pool().QueryRow(
+		ctx,
+		`SELECT COUNT(*) FROM outbox_events WHERE policy_id = $1`,
+		created.ID,
+	).Scan(&count)
+	if err != nil {
+		t.Fatalf("count outbox events: %v", err)
+	}
+
+	if count != 1 {
+		t.Fatalf("expected 1 outbox event, got %d", count)
+	}
+
+	assertOutboxEvent(
+		t,
+		store,
+		created.ID,
+		"policy.created",
+		1,
+		true,
+	)
+}
+
+func TestRepository_UpdateWritesOutboxEvent(t *testing.T) {
+	store, repo := setupTestRepository(t)
+
+	created := createTestPolicy(t, store, repo)
+
+	updatedInput := *created
+	updatedInput.Capacity = 20 * tokenbucket.TokenScale
+	updatedInput.RefillTokens = 5 * tokenbucket.TokenScale
+
+	updated, err := repo.Update(context.Background(), updatedInput)
+	if err != nil {
+		t.Fatalf("update policy: %v", err)
+	}
+
+	assertOutboxEvent(
+		t,
+		store,
+		created.ID,
+		"policy.updated",
+		updated.Version,
+		true,
+	)
+}
+
+func TestRepository_DeactivateWritesOutboxEvent(t *testing.T) {
+	store, repo := setupTestRepository(t)
+
+	created := createTestPolicy(t, store, repo)
+
+	deactivated, err := repo.Deactivate(
+		context.Background(),
+		created.ID,
+		created.Version,
+	)
+	if err != nil {
+		t.Fatalf("deactivate policy: %v", err)
+	}
+
+	assertOutboxEvent(
+		t,
+		store,
+		created.ID,
+		"policy.deactivated",
+		deactivated.Version,
+		false,
+	)
+}
+
+func TestRepository_UpdateRollsBackWhenOutboxInsertFails(t *testing.T) {
+	store, repo := setupTestRepository(t)
+
+	created := createTestPolicy(t, store, repo)
+
+	// Pre-insert an event for version 2.
+	// The repository's Update() will attempt to insert another
+	// event with the same policy_id and policy_version.
+	conflictingPayload, err := json.Marshal(redisbucket.RuntimePolicy{
+		Capacity:         int64(20 * tokenbucket.TokenScale),
+		RefillTokens:     int64(5 * tokenbucket.TokenScale),
+		RefillIntervalUs: 30_000_000,
+		Cost:             int64(tokenbucket.TokenScale),
+		Version:          2,
+		Active:           true,
+	})
+	if err != nil {
+		t.Fatalf("marshal conflicting payload: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	_, err = store.Pool().Exec(
+		ctx,
+		`
+        INSERT INTO outbox_events (
+            policy_id,
+            event_type,
+            policy_version,
+            payload
+        )
+        VALUES ($1, 'policy.updated', 2, $2::jsonb)
+        `,
+		created.ID,
+		string(conflictingPayload),
+	)
+	if err != nil {
+		t.Fatalf("insert conflicting outbox event: %v", err)
+	}
+
+	// Attempt an update. Its policy UPDATE should happen inside
+	// the transaction, but its outbox INSERT should fail.
+	updateInput := *created
+	updateInput.Capacity = 20 * tokenbucket.TokenScale
+	updateInput.RefillTokens = 5 * tokenbucket.TokenScale
+
+	_, err = repo.Update(context.Background(), updateInput)
+	if err == nil {
+		t.Fatal("expected update to fail because outbox insertion violates unique constraint")
+	}
+
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		t.Fatalf("expected PostgreSQL error, got %T: %v", err, err)
+	}
+
+	if pgErr.Code != "23505" {
+		t.Fatalf("expected unique violation 23505, got %s", pgErr.Code)
+	}
+
+	if pgErr.ConstraintName != "uq_outbox_policy_version" {
+		t.Fatalf(
+			"expected constraint uq_outbox_policy_version, got %s",
+			pgErr.ConstraintName,
+		)
+	}
+
+	// Verify that the policy update was rolled back.
+	persisted, err := repo.GetByID(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("get policy after failed update: %v", err)
+	}
+
+	if persisted.Version != created.Version {
+		t.Errorf(
+			"expected policy version to remain %d, got %d",
+			created.Version,
+			persisted.Version,
+		)
+	}
+
+	if persisted.Capacity != created.Capacity {
+		t.Errorf(
+			"expected capacity to remain %d, got %d",
+			created.Capacity,
+			persisted.Capacity,
+		)
+	}
+
+	if persisted.RefillTokens != created.RefillTokens {
+		t.Errorf(
+			"expected refill tokens to remain %d, got %d",
+			created.RefillTokens,
+			persisted.RefillTokens,
+		)
+	}
+}
 func TestRepository_Create(t *testing.T) {
 	store, repo := setupTestRepository(t)
 

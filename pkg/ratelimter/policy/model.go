@@ -14,16 +14,16 @@ const (
 )
 
 type Policy struct {
-	ID              int64
-	IdentityKey     string
-	Method          string
-	Route           string
-	Capacity        tokenbucket.TokenUnits
-	RefillTokens    tokenbucket.TokenUnits
+	ID               int64
+	IdentityKey      string
+	Method           string
+	Route            string
+	Capacity         tokenbucket.TokenUnits
+	RefillTokens     tokenbucket.TokenUnits
 	RefillIntervalUs int64
-	Cost            tokenbucket.TokenUnits
-	Status          Status
-	Version         int64
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	Cost             tokenbucket.TokenUnits
+	Status           Status
+	Version          int64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }

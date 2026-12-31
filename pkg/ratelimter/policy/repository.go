@@ -6,13 +6,15 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/diva-21/throttle-engine/pkg/ratelimter/outbox"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type Repository struct {
-	pool *pgxpool.Pool
+	pool   *pgxpool.Pool
+	outbox *outbox.Repository
 }
 
 const (
@@ -32,10 +34,23 @@ func NewRepository(store *PGStore) (*Repository, error) {
 		return nil, fmt.Errorf("database store or connection pool cannot be nil")
 	}
 
+	outboxRepo, err := outbox.NewRepository(store.Pool())
+	if err != nil {
+		return nil, fmt.Errorf("initialize outbox repository: %w", err)
+	}
+
 	return &Repository{
-		pool: store.Pool(),
+		pool:   store.Pool(),
+		outbox: outboxRepo,
 	}, nil
 }
+
+// OUTBOX PATTERN CHANGES FOR THE BELOW METHODS
+// BEGIN
+//     Modify rate_limit_policies
+//     Convert Policy -> RuntimePolicy
+//     INSERT outbox_events
+// COMMIT
 
 func validatePolicyConfig(p Policy) error {
 	if p.Capacity <= 0 {
@@ -67,6 +82,24 @@ func (r *Repository) Create(
 		return nil, err
 	}
 
+	// create a txn for both : policy write in rate limit policy table & write outbox event
+
+	txn, err := r.pool.Begin(ctx)
+
+	if err != nil {
+		return nil, fmt.Errorf("begin policy creation transaction: %w", err)
+	}
+
+	defer func() {
+		rollbackCtx, cancel := context.WithTimeout(
+			context.Background(),
+			5*time.Second,
+		)
+		defer cancel()
+
+		_ = txn.Rollback(rollbackCtx)
+	}()
+
 	query := `
 		INSERT INTO rate_limit_policies (
 			identity_key,
@@ -95,7 +128,7 @@ func (r *Repository) Create(
 
 	created := &Policy{}
 
-	err := r.pool.QueryRow(
+	err = txn.QueryRow(
 		ctx,
 		query,
 		p.IdentityKey,
@@ -130,6 +163,29 @@ func (r *Repository) Create(
 		}
 
 		return nil, fmt.Errorf("create rate limit policy: %w", err)
+	}
+
+	// convert policy into its runtime type
+	runtimePolicy, err := ToRuntimePolicy(created)
+	if err != nil {
+		return nil, fmt.Errorf("convert created policy: %w", err)
+	}
+
+	// create outbox event with the above values
+	event := &outbox.OutboxEvent{
+		PolicyID:      created.ID,
+		PolicyVersion: created.Version,
+		EventType:     outbox.EventPolicyCreated,
+		Payload:       runtimePolicy,
+	}
+
+	// outbox event before commit
+	if err := r.outbox.InsertTx(ctx, txn, event); err != nil {
+		return nil, fmt.Errorf("insert policy creation outbox event: %w", err)
+	}
+
+	if err := txn.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit policy creation transaction: %w", err)
 	}
 
 	return created, nil
@@ -313,6 +369,25 @@ func (r *Repository) Update(
 		return nil, fmt.Errorf("update rate limit policy: %w", err)
 	}
 
+	// convert policy into its runtime type
+	runtimePolicy, err := ToRuntimePolicy(updated)
+	if err != nil {
+		return nil, fmt.Errorf("convert created policy: %w", err)
+	}
+
+	// create outbox event with the above values
+	event := &outbox.OutboxEvent{
+		PolicyID:      updated.ID,
+		PolicyVersion: updated.Version,
+		EventType:     outbox.EventPolicyUpdated,
+		Payload:       runtimePolicy,
+	}
+
+	// outbox event before commit
+	if err := r.outbox.InsertTx(ctx, tx, event); err != nil {
+		return nil, fmt.Errorf("insert policy update outbox event: %w", err)
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit policy update transaction: %w", err)
 	}
@@ -428,6 +503,25 @@ func (r *Repository) Deactivate(
 
 	if err != nil {
 		return nil, fmt.Errorf("deactivate rate limit policy: %w", err)
+	}
+
+	// convert policy into its runtime type
+	runtimePolicy, err := ToRuntimePolicy(deactivated)
+	if err != nil {
+		return nil, fmt.Errorf("convert created policy: %w", err)
+	}
+
+	// create outbox event with the above values
+	event := &outbox.OutboxEvent{
+		PolicyID:      deactivated.ID,
+		PolicyVersion: deactivated.Version,
+		EventType:     outbox.EventPolicyDeactivated,
+		Payload:       runtimePolicy,
+	}
+
+	// outbox event before commit
+	if err := r.outbox.InsertTx(ctx, tx, event); err != nil {
+		return nil, fmt.Errorf("insert policy deactivation outbox event: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {

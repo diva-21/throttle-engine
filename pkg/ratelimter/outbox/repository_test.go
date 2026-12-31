@@ -1,4 +1,3 @@
-
 package outbox
 
 import (
@@ -11,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/joho/godotenv"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/joho/godotenv"
 
 	"github.com/diva-21/throttle-engine/pkg/redisbucket"
 )
