@@ -186,9 +186,22 @@ func assertOutboxEvent(
 		t.Errorf("expected event version %d, got %d", expectedVersion, version)
 	}
 
-	var runtimePolicy redisbucket.RuntimePolicy
-	if err := json.Unmarshal(payload, &runtimePolicy); err != nil {
+	var snapshot outbox.PolicySnapshot
+	if err := json.Unmarshal(payload, &snapshot); err != nil {
 		t.Fatalf("unmarshal outbox payload: %v", err)
+	}
+
+	runtimePolicy := snapshot.RuntimePolicy
+	if snapshot.IdentityKey == "" {
+		t.Error("expected identity key in outbox payload")
+	}
+
+	if snapshot.Method == "" {
+		t.Error("expected HTTP method in outbox payload")
+	}
+
+	if snapshot.Route == "" {
+		t.Error("expected route in outbox payload")
 	}
 
 	if runtimePolicy.Version != expectedVersion {
