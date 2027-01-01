@@ -161,13 +161,18 @@ func validOutboxEvent(policyID int64, version int64) *OutboxEvent {
 		PolicyID:      policyID,
 		EventType:     EventPolicyCreated,
 		PolicyVersion: version,
-		Payload: redisbucket.RuntimePolicy{
-			Capacity:         10_000_000,
-			RefillTokens:     1_000_000,
-			RefillIntervalUs: 60_000_000,
-			Cost:             1_000_000,
-			Version:          version,
-			Active:           true,
+		Payload: PolicySnapshot{
+			IdentityKey: "test-user",
+			Method:      "GET",
+			Route:       "/outbox-test",
+			RuntimePolicy: redisbucket.RuntimePolicy{
+				Capacity:         10_000_000,
+				RefillTokens:     1_000_000,
+				RefillIntervalUs: 60_000_000,
+				Cost:             1_000_000,
+				Version:          version,
+				Active:           true,
+			},
 		},
 	}
 }
@@ -269,7 +274,7 @@ func TestOutboxRepository_RejectsPayloadVersionMismatch(t *testing.T) {
 	event := validOutboxEvent(policyID, 1)
 
 	// Event says version 1, but payload says version 2.
-	event.Payload.Version = 2
+	event.Payload.RuntimePolicy.Version = 2
 
 	err = repo.InsertTx(ctx, tx, event)
 

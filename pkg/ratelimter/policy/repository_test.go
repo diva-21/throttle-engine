@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/diva-21/throttle-engine/pkg/ratelimter/outbox"
 	"github.com/diva-21/throttle-engine/pkg/ratelimter/tokenbucket"
 	"github.com/diva-21/throttle-engine/pkg/redisbucket"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -298,13 +299,18 @@ func TestRepository_UpdateRollsBackWhenOutboxInsertFails(t *testing.T) {
 	// Pre-insert an event for version 2.
 	// The repository's Update() will attempt to insert another
 	// event with the same policy_id and policy_version.
-	conflictingPayload, err := json.Marshal(redisbucket.RuntimePolicy{
-		Capacity:         int64(20 * tokenbucket.TokenScale),
-		RefillTokens:     int64(5 * tokenbucket.TokenScale),
-		RefillIntervalUs: 30_000_000,
-		Cost:             int64(tokenbucket.TokenScale),
-		Version:          2,
-		Active:           true,
+	conflictingPayload, err := json.Marshal(outbox.PolicySnapshot{
+		IdentityKey: created.IdentityKey,
+		Method:      created.Method,
+		Route:       created.Route,
+		RuntimePolicy: redisbucket.RuntimePolicy{
+			Capacity:         int64(20 * tokenbucket.TokenScale),
+			RefillTokens:     int64(5 * tokenbucket.TokenScale),
+			RefillIntervalUs: 30_000_000,
+			Cost:             int64(tokenbucket.TokenScale),
+			Version:          2,
+			Active:           true,
+		},
 	})
 	if err != nil {
 		t.Fatalf("marshal conflicting payload: %v", err)

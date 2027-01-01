@@ -60,11 +60,23 @@ func (r *Repository) InsertTx(
 		return fmt.Errorf("%w: unsupported event type", ErrInvalidEvent)
 	}
 
-	if err := event.Payload.Validate(); err != nil {
+	if event.Payload.IdentityKey == "" {
+		return fmt.Errorf("%w: identity key cannot be empty", ErrInvalidEvent)
+	}
+
+	if event.Payload.Method == "" {
+		return fmt.Errorf("%w: method cannot be empty", ErrInvalidEvent)
+	}
+
+	if event.Payload.Route == "" {
+		return fmt.Errorf("%w: route cannot be empty", ErrInvalidEvent)
+	}
+
+	if err := event.Payload.RuntimePolicy.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidEvent, err)
 	}
 
-	if event.PolicyVersion != event.Payload.Version {
+	if event.PolicyVersion != event.Payload.RuntimePolicy.Version {
 		return fmt.Errorf(
 			"%w: payload version does not match event version",
 			ErrInvalidEvent,

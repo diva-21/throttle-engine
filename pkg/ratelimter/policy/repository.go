@@ -176,7 +176,12 @@ func (r *Repository) Create(
 		PolicyID:      created.ID,
 		PolicyVersion: created.Version,
 		EventType:     outbox.EventPolicyCreated,
-		Payload:       runtimePolicy,
+		Payload: outbox.PolicySnapshot{
+			IdentityKey:   created.IdentityKey,
+			Method:        created.Method,
+			Route:         created.Route,
+			RuntimePolicy: runtimePolicy,
+		},
 	}
 
 	// outbox event before commit
@@ -380,7 +385,12 @@ func (r *Repository) Update(
 		PolicyID:      updated.ID,
 		PolicyVersion: updated.Version,
 		EventType:     outbox.EventPolicyUpdated,
-		Payload:       runtimePolicy,
+		Payload: outbox.PolicySnapshot{
+			IdentityKey:   updated.IdentityKey,
+			Method:        updated.Method,
+			Route:         updated.Route,
+			RuntimePolicy: runtimePolicy,
+		},
 	}
 
 	// outbox event before commit
@@ -516,7 +526,12 @@ func (r *Repository) Deactivate(
 		PolicyID:      deactivated.ID,
 		PolicyVersion: deactivated.Version,
 		EventType:     outbox.EventPolicyDeactivated,
-		Payload:       runtimePolicy,
+		Payload: outbox.PolicySnapshot{
+			IdentityKey:   deactivated.IdentityKey,
+			Method:        deactivated.Method,
+			Route:         deactivated.Route,
+			RuntimePolicy: runtimePolicy,
+		},
 	}
 
 	// outbox event before commit

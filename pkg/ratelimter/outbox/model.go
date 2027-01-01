@@ -21,13 +21,21 @@ const (
 	StatusProcessed EventStatus = "processed"
 )
 
+type PolicySnapshot struct {
+	IdentityKey string
+	Method      string
+	Route       string
+
+	RuntimePolicy redisbucket.RuntimePolicy
+}
+
 type OutboxEvent struct {
 	ID            int64
 	PolicyID      int64
 	EventType     EventType
 	PolicyVersion int64
 
-	Payload redisbucket.RuntimePolicy
+	Payload PolicySnapshot
 
 	Status      EventStatus
 	Attempts    int
